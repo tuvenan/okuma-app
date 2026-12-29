@@ -4,12 +4,15 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type ViewStyle,
 } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 
 type LetterItem = {
   upper: string;
@@ -60,17 +63,257 @@ const LETTERS: readonly LetterItem[] = [
   },
 ];
 
+type TabKey = 'harfler' | 'heceler' | 'yazma';
+
+type SyllableItem = {
+  text: string;
+  color: string;
+  borderColor: string;
+  shadowColor: string;
+  blobColor: string;
+  bgTint: string;
+};
+
+const SYLLABLES: readonly SyllableItem[] = [
+  {
+    text: 'el',
+    color: '#FF477E',
+    borderColor: '#FFD1E0',
+    shadowColor: '#FFC947',
+    blobColor: '#FFE1EB',
+    bgTint: '#FFF1F5',
+  },
+  {
+    text: 'al',
+    color: '#2563EB',
+    borderColor: '#BFDBFE',
+    shadowColor: '#7DD3FC',
+    blobColor: '#DBEAFE',
+    bgTint: '#EFF6FF',
+  },
+  {
+    text: 'at',
+    color: '#10B981',
+    borderColor: '#A7F3D0',
+    shadowColor: '#FDE047',
+    blobColor: '#D1FAE5',
+    bgTint: '#ECFDF5',
+  },
+  {
+    text: 'et',
+    color: '#F97316',
+    borderColor: '#FED7AA',
+    shadowColor: '#FDBA74',
+    blobColor: '#FFEDD5',
+    bgTint: '#FFF7ED',
+  },
+  {
+    text: 'ela',
+    color: '#8B5CF6',
+    borderColor: '#DDD6FE',
+    shadowColor: '#C4B5FD',
+    blobColor: '#EDE9FE',
+    bgTint: '#F5F3FF',
+  },
+  {
+    text: 'lale',
+    color: '#0D9488',
+    borderColor: '#99F6E4',
+    shadowColor: '#5EEAD4',
+    blobColor: '#CCFBF1',
+    bgTint: '#F0FDFA',
+  },
+];
+
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
+type StrokePath = {
+  id: number;
+  d: string;
+  color: string;
+};
+
+const STROKE_COLORS = ['#FF477E', '#2563EB', '#10B981', '#F97316', '#8B5CF6'];
+
+const WEB_CANVAS_STYLE: ViewStyle | null =
+  Platform.OS === 'web'
+    ? ({
+        touchAction: 'none',
+        userSelect: 'none',
+        cursor: 'crosshair',
+      } as unknown as ViewStyle)
+    : null;
+
+function buildSvgPath(points: readonly { x: number; y: number }[]): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) {
+    const p = points[0];
+    return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + 0.1).toFixed(1)} ${(p.y + 0.1).toFixed(1)}`;
+  }
+  return points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(' ');
+}
+
+function WritingTab() {
+  const [strokes, setStrokes] = useState<StrokePath[]>([]);
+  const [activeStroke, setActiveStroke] = useState<StrokePath | null>(null);
+
+  const [{ panResponder, resetCounter }] = useState(() => {
+    let originX = 0;
+    let originY = 0;
+    let nextId = 1;
+    let activePoints: { x: number; y: number }[] = [];
+    let activeColor = STROKE_COLORS[0];
+    let currentId = 0;
+
+    const responder = PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (evt) => {
+        const { locationX, locationY, pageX, pageY } = evt.nativeEvent;
+        originX = pageX - locationX;
+        originY = pageY - locationY;
+        currentId = nextId++;
+        activeColor = STROKE_COLORS[(currentId - 1) % STROKE_COLORS.length];
+        activePoints = [{ x: locationX, y: locationY }];
+        setActiveStroke({
+          id: currentId,
+          d: buildSvgPath(activePoints),
+          color: activeColor,
+        });
+      },
+      onPanResponderMove: (evt) => {
+        if (activePoints.length === 0) return;
+        const { pageX, pageY } = evt.nativeEvent;
+        activePoints.push({ x: pageX - originX, y: pageY - originY });
+        setActiveStroke({
+          id: currentId,
+          d: buildSvgPath(activePoints),
+          color: activeColor,
+        });
+      },
+      onPanResponderRelease: () => {
+        if (activePoints.length > 0) {
+          const finished: StrokePath = {
+            id: currentId,
+            d: buildSvgPath(activePoints),
+            color: activeColor,
+          };
+          setStrokes((prev) => [...prev, finished]);
+        }
+        activePoints = [];
+        setActiveStroke(null);
+      },
+      onPanResponderTerminate: () => {
+        if (activePoints.length > 0) {
+          const finished: StrokePath = {
+            id: currentId,
+            d: buildSvgPath(activePoints),
+            color: activeColor,
+          };
+          setStrokes((prev) => [...prev, finished]);
+        }
+        activePoints = [];
+        setActiveStroke(null);
+      },
+    });
+
+    return {
+      panResponder: responder,
+      resetCounter: () => {
+        activePoints = [];
+        nextId = 1;
+      },
+    };
+  });
+
+  const hasDrawing = strokes.length > 0 || activeStroke !== null;
+
+  const handleClear = useCallback(() => {
+    resetCounter();
+    setActiveStroke(null);
+    setStrokes([]);
+  }, [resetCounter]);
+
+  return (
+    <View style={styles.content}>
+      <View
+        style={[styles.writingCanvas, WEB_CANVAS_STYLE]}
+        {...panResponder.panHandlers}
+        accessibilityLabel="E harfi yazma alanı"
+      >
+        <View style={styles.writingGuideLayer} pointerEvents="none">
+          <Text style={styles.writingGuideLetter} selectable={false}>
+            E
+          </Text>
+        </View>
+
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Svg width="100%" height="100%">
+            {strokes.map((stroke) => (
+              <Path
+                key={stroke.id}
+                d={stroke.d}
+                stroke={stroke.color}
+                strokeWidth={14}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                fill="none"
+              />
+            ))}
+            {activeStroke ? (
+              <Path
+                d={activeStroke.d}
+                stroke={activeStroke.color}
+                strokeWidth={14}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                fill="none"
+              />
+            ) : null}
+          </Svg>
+        </View>
+      </View>
+
+      <Pressable
+        onPress={handleClear}
+        disabled={!hasDrawing}
+        accessibilityRole="button"
+        accessibilityLabel="Temizle"
+        accessibilityState={{ disabled: !hasDrawing }}
+        style={({ pressed }) => [
+          styles.clearButton,
+          !hasDrawing && styles.clearButtonDisabled,
+          pressed && hasDrawing && styles.clearButtonPressed,
+        ]}
+      >
+        <Ionicons name="trash-outline" size={24} color="#FFFFFF" />
+        <Text style={styles.clearButtonText}>Temizle</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState<TabKey>('harfler');
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [selectedSyllableIndex, setSelectedSyllableIndex] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [scaleAnim] = useState(() => new Animated.Value(1));
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const currentLetter = LETTERS[currentIndex];
+  const currentSyllable = SYLLABLES[selectedSyllableIndex];
   const isFirst = currentIndex === 0;
   const isLast = currentIndex === LETTERS.length - 1;
+  const activeBlobColor =
+    activeTab === 'harfler'
+      ? currentLetter.blobColor
+      : activeTab === 'heceler'
+        ? currentSyllable.blobColor
+        : '#FFE1EB';
 
   const clearResetTimer = useCallback(() => {
     if (resetTimerRef.current) {
@@ -104,8 +347,8 @@ export default function App() {
     ]).start();
   }, [scaleAnim]);
 
-  const speakLetter = useCallback(
-    async (letter: LetterItem) => {
+  const speakText = useCallback(
+    async (text: string) => {
       animateLetter();
       clearResetTimer();
       setIsSpeaking(true);
@@ -118,7 +361,7 @@ export default function App() {
 
       try {
         await Speech.stop();
-        Speech.speak(letter.spoken, {
+        Speech.speak(text, {
           language: 'tr-TR',
           rate: 0.85,
           pitch: 1.05,
@@ -143,6 +386,24 @@ export default function App() {
     [animateLetter, clearResetTimer],
   );
 
+  const speakLetter = useCallback(
+    async (letter: LetterItem) => {
+      await speakText(letter.spoken);
+    },
+    [speakText],
+  );
+
+  const handleTabChange = useCallback(
+    (tab: TabKey) => {
+      if (tab === activeTab) return;
+      clearResetTimer();
+      setIsSpeaking(false);
+      Speech.stop().catch(() => {});
+      setActiveTab(tab);
+    },
+    [activeTab, clearResetTimer],
+  );
+
   const handleListenPress = useCallback(() => {
     void speakLetter(currentLetter);
   }, [currentLetter, speakLetter]);
@@ -161,6 +422,18 @@ export default function App() {
     void speakLetter(LETTERS[nextIndex]);
   }, [currentIndex, speakLetter]);
 
+  const handleSyllablePress = useCallback(
+    (index: number) => {
+      setSelectedSyllableIndex(index);
+      void speakText(SYLLABLES[index].text);
+    },
+    [speakText],
+  );
+
+  const handleSyllableListenPress = useCallback(() => {
+    void speakText(currentSyllable.text);
+  }, [currentSyllable, speakText]);
+
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
@@ -169,7 +442,7 @@ export default function App() {
         style={[
           styles.bgBlob,
           styles.bgBlobTopLeft,
-          { backgroundColor: currentLetter.blobColor },
+          { backgroundColor: activeBlobColor },
         ]}
         pointerEvents="none"
       />
@@ -179,117 +452,272 @@ export default function App() {
       />
       <View style={[styles.bgBlob, styles.bgBlobMidRight]} pointerEvents="none" />
 
-      <View style={styles.content}>
-        <View style={styles.dotsRow} accessible accessibilityLabel={`${currentIndex + 1} / ${LETTERS.length}`}>
-          {LETTERS.map((item, idx) => (
+      <View style={styles.tabBarWrapper}>
+        <View style={styles.tabBar} accessibilityRole="tablist">
+          <Pressable
+            onPress={() => handleTabChange('harfler')}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'harfler' }}
+            style={[
+              styles.tabItem,
+              activeTab === 'harfler' && styles.tabItemActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.tabLabel,
+                activeTab === 'harfler' && styles.tabLabelActive,
+              ]}
+            >
+              Harfler
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handleTabChange('heceler')}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'heceler' }}
+            style={[
+              styles.tabItem,
+              activeTab === 'heceler' && styles.tabItemActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.tabLabel,
+                activeTab === 'heceler' && styles.tabLabelActive,
+              ]}
+            >
+              Heceler
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handleTabChange('yazma')}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'yazma' }}
+            style={[
+              styles.tabItem,
+              activeTab === 'yazma' && styles.tabItemActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.tabLabel,
+                activeTab === 'yazma' && styles.tabLabelActive,
+              ]}
+            >
+              Yazma
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={styles.contentArea}>
+        {activeTab === 'harfler' ? (
+          <View style={styles.content}>
             <View
-              key={item.upper}
-              style={[
-                styles.dot,
-                idx === currentIndex && [
-                  styles.dotActive,
-                  { backgroundColor: currentLetter.color },
-                ],
-              ]}
-            />
-          ))}
-        </View>
-
-        <Pressable
-          onPress={handleListenPress}
-          accessibilityRole="button"
-          accessibilityLabel={`${currentLetter.upper} ${currentLetter.lower} harfi, sesi dinlemek için dokunun`}
-          style={({ pressed }) => [
-            styles.letterCard,
-            {
-              borderColor: currentLetter.borderColor,
-              shadowColor: currentLetter.color,
-            },
-            pressed && styles.letterCardPressed,
-          ]}
-        >
-          <Animated.View
-            style={[styles.letterPair, { transform: [{ scale: scaleAnim }] }]}
-          >
-            <Text
-              style={[
-                styles.letterText,
-                {
-                  color: currentLetter.color,
-                  textShadowColor: currentLetter.shadowColor,
-                },
-              ]}
-              selectable={false}
+              style={styles.dotsRow}
+              accessible
+              accessibilityLabel={`${currentIndex + 1} / ${LETTERS.length}`}
             >
-              {currentLetter.upper}
-            </Text>
-            <Text
-              style={[
-                styles.letterText,
+              {LETTERS.map((item, idx) => (
+                <View
+                  key={item.upper}
+                  style={[
+                    styles.dot,
+                    idx === currentIndex && [
+                      styles.dotActive,
+                      { backgroundColor: currentLetter.color },
+                    ],
+                  ]}
+                />
+              ))}
+            </View>
+
+            <Pressable
+              onPress={handleListenPress}
+              accessibilityRole="button"
+              accessibilityLabel={`${currentLetter.upper} ${currentLetter.lower} harfi, sesi dinlemek için dokunun`}
+              style={({ pressed }) => [
+                styles.letterCard,
                 {
-                  color: currentLetter.color,
-                  textShadowColor: currentLetter.shadowColor,
+                  borderColor: currentLetter.borderColor,
+                  shadowColor: currentLetter.color,
                 },
+                pressed && styles.letterCardPressed,
               ]}
-              selectable={false}
             >
-              {currentLetter.lower}
-            </Text>
-          </Animated.View>
-        </Pressable>
+              <Animated.View
+                style={[styles.letterPair, { transform: [{ scale: scaleAnim }] }]}
+              >
+                <Text
+                  style={[
+                    styles.letterText,
+                    {
+                      color: currentLetter.color,
+                      textShadowColor: currentLetter.shadowColor,
+                    },
+                  ]}
+                  selectable={false}
+                >
+                  {currentLetter.upper}
+                </Text>
+                <Text
+                  style={[
+                    styles.letterText,
+                    {
+                      color: currentLetter.color,
+                      textShadowColor: currentLetter.shadowColor,
+                    },
+                  ]}
+                  selectable={false}
+                >
+                  {currentLetter.lower}
+                </Text>
+              </Animated.View>
+            </Pressable>
 
-        <Pressable
-          onPress={handleListenPress}
-          accessibilityRole="button"
-          accessibilityLabel="Sesi Dinle"
-          accessibilityState={{ busy: isSpeaking }}
-          style={({ pressed }) => [
-            styles.listenButton,
-            isSpeaking && styles.listenButtonActive,
-            pressed && styles.listenButtonPressed,
-          ]}
-        >
-          <Ionicons
-            name={isSpeaking ? 'volume-high' : 'volume-medium'}
-            size={30}
-            color="#FFFFFF"
-          />
-          <Text style={styles.listenButtonText}>Sesi Dinle</Text>
-        </Pressable>
+            <Pressable
+              onPress={handleListenPress}
+              accessibilityRole="button"
+              accessibilityLabel="Sesi Dinle"
+              accessibilityState={{ busy: isSpeaking }}
+              style={({ pressed }) => [
+                styles.listenButton,
+                isSpeaking && styles.listenButtonActive,
+                pressed && styles.listenButtonPressed,
+              ]}
+            >
+              <Ionicons
+                name={isSpeaking ? 'volume-high' : 'volume-medium'}
+                size={30}
+                color="#FFFFFF"
+              />
+              <Text style={styles.listenButtonText}>Sesi Dinle</Text>
+            </Pressable>
 
-        <View style={styles.navRow}>
-          <Pressable
-            onPress={handlePrevious}
-            disabled={isFirst}
-            accessibilityRole="button"
-            accessibilityLabel="Önceki harf"
-            accessibilityState={{ disabled: isFirst }}
-            style={({ pressed }) => [
-              styles.navButton,
-              isFirst && styles.navButtonDisabled,
-              pressed && !isFirst && styles.navButtonPressed,
-            ]}
-          >
-            <Ionicons name="chevron-back" size={24} color="#1E293B" />
-            <Text style={styles.navButtonText}>Önceki</Text>
-          </Pressable>
+            <View style={styles.navRow}>
+              <Pressable
+                onPress={handlePrevious}
+                disabled={isFirst}
+                accessibilityRole="button"
+                accessibilityLabel="Önceki harf"
+                accessibilityState={{ disabled: isFirst }}
+                style={({ pressed }) => [
+                  styles.navButton,
+                  isFirst && styles.navButtonDisabled,
+                  pressed && !isFirst && styles.navButtonPressed,
+                ]}
+              >
+                <Ionicons name="chevron-back" size={24} color="#1E293B" />
+                <Text style={styles.navButtonText}>Önceki</Text>
+              </Pressable>
 
-          <Pressable
-            onPress={handleNext}
-            disabled={isLast}
-            accessibilityRole="button"
-            accessibilityLabel="Sonraki harf"
-            accessibilityState={{ disabled: isLast }}
-            style={({ pressed }) => [
-              styles.navButton,
-              isLast && styles.navButtonDisabled,
-              pressed && !isLast && styles.navButtonPressed,
-            ]}
-          >
-            <Text style={styles.navButtonText}>Sonraki</Text>
-            <Ionicons name="chevron-forward" size={24} color="#1E293B" />
-          </Pressable>
-        </View>
+              <Pressable
+                onPress={handleNext}
+                disabled={isLast}
+                accessibilityRole="button"
+                accessibilityLabel="Sonraki harf"
+                accessibilityState={{ disabled: isLast }}
+                style={({ pressed }) => [
+                  styles.navButton,
+                  isLast && styles.navButtonDisabled,
+                  pressed && !isLast && styles.navButtonPressed,
+                ]}
+              >
+                <Text style={styles.navButtonText}>Sonraki</Text>
+                <Ionicons name="chevron-forward" size={24} color="#1E293B" />
+              </Pressable>
+            </View>
+          </View>
+        ) : activeTab === 'heceler' ? (
+          <View style={styles.content}>
+            <Pressable
+              onPress={handleSyllableListenPress}
+              accessibilityRole="button"
+              accessibilityLabel={`${currentSyllable.text} hecesi, sesi dinlemek için dokunun`}
+              style={({ pressed }) => [
+                styles.letterCard,
+                styles.syllableDisplayCard,
+                {
+                  borderColor: currentSyllable.borderColor,
+                  shadowColor: currentSyllable.color,
+                },
+                pressed && styles.letterCardPressed,
+              ]}
+            >
+              <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+                <Text
+                  style={[
+                    styles.syllableDisplayText,
+                    {
+                      color: currentSyllable.color,
+                      textShadowColor: currentSyllable.shadowColor,
+                    },
+                  ]}
+                  selectable={false}
+                >
+                  {currentSyllable.text}
+                </Text>
+              </Animated.View>
+            </Pressable>
+
+            <Pressable
+              onPress={handleSyllableListenPress}
+              accessibilityRole="button"
+              accessibilityLabel="Sesi Dinle"
+              accessibilityState={{ busy: isSpeaking }}
+              style={({ pressed }) => [
+                styles.listenButton,
+                isSpeaking && styles.listenButtonActive,
+                pressed && styles.listenButtonPressed,
+              ]}
+            >
+              <Ionicons
+                name={isSpeaking ? 'volume-high' : 'volume-medium'}
+                size={30}
+                color="#FFFFFF"
+              />
+              <Text style={styles.listenButtonText}>Sesi Dinle</Text>
+            </Pressable>
+
+            <View style={styles.syllableGrid}>
+              {SYLLABLES.map((item, idx) => {
+                const isSelected = idx === selectedSyllableIndex;
+                return (
+                  <Pressable
+                    key={item.text}
+                    onPress={() => handleSyllablePress(idx)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.text} hecesi`}
+                    accessibilityState={{ selected: isSelected }}
+                    style={({ pressed }) => [
+                      styles.syllableCard,
+                      {
+                        borderColor: isSelected ? item.color : item.borderColor,
+                        backgroundColor: isSelected ? item.bgTint : '#FFFFFF',
+                        borderBottomColor: isSelected
+                          ? item.color
+                          : item.borderColor,
+                      },
+                      pressed && styles.syllableCardPressed,
+                    ]}
+                  >
+                    <Text
+                      style={[styles.syllableCardText, { color: item.color }]}
+                      selectable={false}
+                    >
+                      {item.text}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : (
+          <WritingTab />
+        )}
       </View>
     </View>
   );
@@ -300,7 +728,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F5F7FF',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-start',
     overflow: 'hidden',
   },
   bgBlob: {
@@ -330,13 +758,58 @@ const styles = StyleSheet.create({
     right: -50,
     opacity: 0.9,
   },
+  tabBarWrapper: {
+    width: '100%',
+    maxWidth: 380,
+    paddingHorizontal: 24,
+    paddingTop: Platform.OS === 'ios' ? 60 : Platform.OS === 'android' ? 44 : 28,
+    paddingBottom: 8,
+    zIndex: 1,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 999,
+    padding: 6,
+    borderWidth: 2,
+    borderColor: '#E2E8F0',
+    shadowColor: '#1E293B',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 4,
+  },
+  tabItem: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabItemActive: {
+    backgroundColor: '#2563EB',
+  },
+  tabLabel: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  tabLabelActive: {
+    color: '#FFFFFF',
+  },
+  contentArea: {
+    flex: 1,
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   content: {
     width: '100%',
     maxWidth: 380,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
-    gap: 28,
+    gap: 24,
   },
   dotsRow: {
     flexDirection: 'row',
@@ -450,5 +923,110 @@ const styles = StyleSheet.create({
     color: '#1E293B',
     fontSize: 18,
     fontWeight: '700',
+  },
+  syllableDisplayCard: {
+    height: 196,
+    paddingHorizontal: 20,
+  },
+  syllableDisplayText: {
+    fontSize: 96,
+    lineHeight: 118,
+    fontWeight: '900',
+    textShadowOffset: { width: 4, height: 4 },
+    textShadowRadius: 0,
+    includeFontPadding: false,
+    textAlign: 'center',
+  },
+  syllableGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 12,
+    width: '100%',
+  },
+  syllableCard: {
+    width: '31%',
+    paddingVertical: 18,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderBottomWidth: 5,
+    shadowColor: '#1E293B',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  syllableCardPressed: {
+    transform: [{ translateY: 3 }],
+    borderBottomWidth: 2,
+  },
+  syllableCardText: {
+    fontSize: 28,
+    fontWeight: '800',
+  },
+  writingCanvas: {
+    width: '100%',
+    height: 320,
+    borderRadius: 40,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 4,
+    borderColor: '#E2E8F0',
+    overflow: 'hidden',
+    shadowColor: '#1E293B',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.1,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+  writingGuideLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  writingGuideLetter: {
+    fontSize: 236,
+    lineHeight: 268,
+    fontWeight: '900',
+    color: '#E2E8F0',
+    includeFontPadding: false,
+  },
+  clearButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    width: '100%',
+    maxWidth: 240,
+    paddingVertical: 18,
+    paddingHorizontal: 32,
+    borderRadius: 999,
+    backgroundColor: '#EF4444',
+    borderBottomWidth: 6,
+    borderBottomColor: '#DC2626',
+    shadowColor: '#EF4444',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    elevation: 7,
+  },
+  clearButtonPressed: {
+    transform: [{ translateY: 4 }],
+    borderBottomWidth: 2,
+    shadowOpacity: 0.1,
+  },
+  clearButtonDisabled: {
+    opacity: 0.45,
+  },
+  clearButtonText: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
 });
