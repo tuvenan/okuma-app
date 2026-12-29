@@ -156,8 +156,26 @@ function buildSvgPath(points: readonly { x: number; y: number }[]): string {
 }
 
 function WritingTab() {
+  const [selectedLetterIndex, setSelectedLetterIndex] = useState(0);
   const [strokes, setStrokes] = useState<StrokePath[]>([]);
   const [activeStroke, setActiveStroke] = useState<StrokePath | null>(null);
+  const [congratsMessage, setCongratsMessage] = useState<string | null>(null);
+  const congratsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const selectedLetter = LETTERS[selectedLetterIndex];
+
+  const clearCongratsTimer = useCallback(() => {
+    if (congratsTimerRef.current) {
+      clearTimeout(congratsTimerRef.current);
+      congratsTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearCongratsTimer();
+    };
+  }, [clearCongratsTimer]);
 
   const [{ panResponder, resetCounter }] = useState(() => {
     let originX = 0;
@@ -232,21 +250,91 @@ function WritingTab() {
   const hasDrawing = strokes.length > 0 || activeStroke !== null;
 
   const handleClear = useCallback(() => {
+    clearCongratsTimer();
+    setCongratsMessage(null);
     resetCounter();
     setActiveStroke(null);
     setStrokes([]);
-  }, [resetCounter]);
+  }, [clearCongratsTimer, resetCounter]);
+
+  const handleSelectLetter = useCallback(
+    (index: number) => {
+      if (index === selectedLetterIndex) return;
+      clearCongratsTimer();
+      setCongratsMessage(null);
+      resetCounter();
+      setActiveStroke(null);
+      setStrokes([]);
+      Speech.stop().catch(() => {});
+      setSelectedLetterIndex(index);
+    },
+    [clearCongratsTimer, resetCounter, selectedLetterIndex],
+  );
+
+  const handleComplete = useCallback(async () => {
+    clearCongratsTimer();
+    setCongratsMessage(`Harika! ${selectedLetter.upper} harfini tamamladın.`);
+    congratsTimerRef.current = setTimeout(() => {
+      setCongratsMessage(null);
+      congratsTimerRef.current = null;
+    }, 3500);
+
+    try {
+      await Speech.stop();
+      Speech.speak('Harika!', {
+        language: 'tr-TR',
+        rate: 0.9,
+        pitch: 1.1,
+      });
+    } catch {
+      // Ignore TTS failures on platforms without available voices.
+    }
+  }, [clearCongratsTimer, selectedLetter.upper]);
 
   return (
     <View style={styles.content}>
+      <View style={styles.writingSelectorRow}>
+        {LETTERS.map((item, idx) => {
+          const isSelected = idx === selectedLetterIndex;
+          return (
+            <Pressable
+              key={item.upper}
+              onPress={() => handleSelectLetter(idx)}
+              accessibilityRole="button"
+              accessibilityLabel={`${item.upper} harfini seç`}
+              accessibilityState={{ selected: isSelected }}
+              style={({ pressed }) => [
+                styles.writingLetterOption,
+                {
+                  borderColor: isSelected ? item.color : item.borderColor,
+                  borderBottomColor: isSelected ? item.color : item.borderColor,
+                  backgroundColor: isSelected ? item.color : '#FFFFFF',
+                },
+                pressed && styles.writingLetterOptionPressed,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.writingLetterOptionText,
+                  { color: isSelected ? '#FFFFFF' : item.color },
+                ]}
+                selectable={false}
+              >
+                {item.upper}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
       <View
         style={[styles.writingCanvas, WEB_CANVAS_STYLE]}
         {...panResponder.panHandlers}
-        accessibilityLabel="E harfi yazma alanı"
+        accessibilityLabel={`${selectedLetter.upper} harfi yazma alanı`}
       >
         <View style={styles.writingGuideLayer} pointerEvents="none">
           <Text style={styles.writingGuideLetter} selectable={false}>
-            E
+            {selectedLetter.upper}
           </Text>
         </View>
 
@@ -277,21 +365,50 @@ function WritingTab() {
         </View>
       </View>
 
-      <Pressable
-        onPress={handleClear}
-        disabled={!hasDrawing}
-        accessibilityRole="button"
-        accessibilityLabel="Temizle"
-        accessibilityState={{ disabled: !hasDrawing }}
-        style={({ pressed }) => [
-          styles.clearButton,
-          !hasDrawing && styles.clearButtonDisabled,
-          pressed && hasDrawing && styles.clearButtonPressed,
-        ]}
-      >
-        <Ionicons name="trash-outline" size={24} color="#FFFFFF" />
-        <Text style={styles.clearButtonText}>Temizle</Text>
-      </Pressable>
+      <View style={styles.writingActionsRow}>
+        <Pressable
+          onPress={handleClear}
+          disabled={!hasDrawing}
+          accessibilityRole="button"
+          accessibilityLabel="Temizle"
+          accessibilityState={{ disabled: !hasDrawing }}
+          style={({ pressed }) => [
+            styles.writingActionButton,
+            styles.clearButton,
+            !hasDrawing && styles.clearButtonDisabled,
+            pressed && hasDrawing && styles.clearButtonPressed,
+          ]}
+        >
+          <Ionicons name="trash-outline" size={22} color="#FFFFFF" />
+          <Text style={styles.clearButtonText}>Temizle</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={handleComplete}
+          disabled={!hasDrawing}
+          accessibilityRole="button"
+          accessibilityLabel="Tamamladım"
+          accessibilityState={{ disabled: !hasDrawing }}
+          style={({ pressed }) => [
+            styles.writingActionButton,
+            styles.completeButton,
+            !hasDrawing && styles.clearButtonDisabled,
+            pressed && hasDrawing && styles.clearButtonPressed,
+          ]}
+        >
+          <Ionicons name="checkmark-circle-outline" size={22} color="#FFFFFF" />
+          <Text style={styles.clearButtonText}>Tamamladım</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.congratsSlot}>
+        {congratsMessage ? (
+          <View style={styles.congratsBanner} accessibilityLiveRegion="polite">
+            <Ionicons name="star" size={20} color="#F59E0B" />
+            <Text style={styles.congratsText}>{congratsMessage}</Text>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -966,9 +1083,38 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '800',
   },
+  writingSelectorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    width: '100%',
+  },
+  writingLetterOption: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderBottomWidth: 5,
+    shadowColor: '#1E293B',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  writingLetterOptionPressed: {
+    transform: [{ translateY: 3 }],
+    borderBottomWidth: 2,
+  },
+  writingLetterOptionText: {
+    fontSize: 24,
+    fontWeight: '900',
+  },
   writingCanvas: {
     width: '100%',
-    height: 320,
+    height: 296,
     borderRadius: 40,
     backgroundColor: '#FFFFFF',
     borderWidth: 4,
@@ -990,33 +1136,46 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   writingGuideLetter: {
-    fontSize: 236,
-    lineHeight: 268,
+    fontSize: 228,
+    lineHeight: 256,
     fontWeight: '900',
     color: '#E2E8F0',
     includeFontPadding: false,
   },
-  clearButton: {
+  writingActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    width: '100%',
+  },
+  writingActionButton: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
-    width: '100%',
-    maxWidth: 240,
-    paddingVertical: 18,
-    paddingHorizontal: 32,
+    gap: 8,
+    paddingVertical: 16,
+    paddingHorizontal: 14,
     borderRadius: 999,
+    borderBottomWidth: 5,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  clearButton: {
     backgroundColor: '#EF4444',
-    borderBottomWidth: 6,
     borderBottomColor: '#DC2626',
     shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.22,
-    shadowRadius: 14,
-    elevation: 7,
+  },
+  completeButton: {
+    backgroundColor: '#10B981',
+    borderBottomColor: '#059669',
+    shadowColor: '#10B981',
   },
   clearButtonPressed: {
-    transform: [{ translateY: 4 }],
+    transform: [{ translateY: 3 }],
     borderBottomWidth: 2,
     shadowOpacity: 0.1,
   },
@@ -1025,8 +1184,31 @@ const styles = StyleSheet.create({
   },
   clearButtonText: {
     color: '#FFFFFF',
-    fontSize: 22,
+    fontSize: 18,
     fontWeight: '800',
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
+  },
+  congratsSlot: {
+    minHeight: 44,
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  congratsBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 2,
+    borderColor: '#A7F3D0',
+  },
+  congratsText: {
+    color: '#065F46',
+    fontSize: 16,
+    fontWeight: '800',
   },
 });
